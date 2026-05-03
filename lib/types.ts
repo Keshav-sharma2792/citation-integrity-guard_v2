@@ -1,6 +1,9 @@
 export type CitationStatus =
   | "VERIFIED"
   | "FLAGGED"
+  | "PARTIAL_MATCH"
+  | "PATTERN_MATCH"
+  | "UNVERIFIED"
   | "Scanning...";
 
 export type CitationRecord = {

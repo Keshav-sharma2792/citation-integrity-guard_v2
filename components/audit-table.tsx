@@ -26,31 +26,42 @@ interface AuditTableProps {
 const StatusFlip = ({ status, score }: { status: CitationStatus; score?: number }) => {
   const isScanning = status === "Scanning...";
   const isVerified = status === "VERIFIED" || (score !== undefined && score > 0.8);
-  const isFlagged = status === "FLAGGED" || (score !== undefined && score < 0.4);
+  const isFlagged = status === "FLAGGED" || (score !== undefined && score < 0.3);
+  const isWarning = status === "UNVERIFIED" || status === "PARTIAL_MATCH" || status === "PATTERN_MATCH" || (score !== undefined && score >= 0.3 && score <= 0.8);
+
+  let label = "Flagged";
+  let colorClass = "bg-red-500/15 text-[#f43f5e] border-red-500/40 glow-sm-rose";
+  let icon = <AlertTriangle className="h-3 w-3" />;
+
+  if (isScanning) {
+    label = "Scanning";
+    colorClass = "bg-indigo-500/10 text-indigo-500 border-indigo-500/30";
+    icon = <Loader2 className="h-3 w-3 animate-spin" />;
+  } else if (isVerified) {
+    label = "Verified";
+    colorClass = "bg-emerald-500/15 text-[#10b981] border-emerald-500/40 glow-sm-emerald";
+    icon = <CheckCircle2 className="h-3 w-3" />;
+  } else if (isWarning) {
+    label = status === "UNVERIFIED" ? "Unverified" : status === "PARTIAL_MATCH" ? "Partial" : status === "PATTERN_MATCH" ? "Pattern" : "Warning";
+    colorClass = "bg-amber-500/15 text-[#f59e0b] border-amber-500/40 glow-sm-amber";
+    icon = <AlertTriangle className="h-3 w-3" />;
+  }
 
   return (
     <div className="relative h-8 w-32 surface-3d">
       <motion.div
         initial={false}
-        animate={{ rotateX: isScanning ? 0 : 0 }}
+        animate={{ rotateX: 0 }}
         className="h-full w-full"
       >
         <Badge
           className={cn(
             "w-full justify-center gap-1.5 border py-1 font-bold uppercase tracking-wider glow-edge transition-all duration-500",
-            isScanning && "bg-indigo-500/10 text-indigo-500 border-indigo-500/30",
-            isVerified && "bg-emerald-500/15 text-[#10b981] border-emerald-500/40 glow-sm-emerald",
-            isFlagged && "bg-red-500/15 text-[#f43f5e] border-red-500/40 glow-sm-rose"
+            colorClass
           )}
         >
-          {isScanning ? (
-            <Loader2 className="h-3 w-3 animate-spin" />
-          ) : isVerified ? (
-            <CheckCircle2 className="h-3 w-3" />
-          ) : (
-            <AlertTriangle className="h-3 w-3" />
-          )}
-          {isScanning ? "Scanning" : isVerified ? "Verified" : "Flagged"}
+          {icon}
+          {label}
         </Badge>
       </motion.div>
     </div>

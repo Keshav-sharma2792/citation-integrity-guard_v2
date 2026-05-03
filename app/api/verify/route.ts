@@ -4,7 +4,8 @@ import type { CitationStatus, CrossrefWork } from "@/lib/types";
 
 const CROSSREF_BASE = "https://api.crossref.org/works/";
 const ARXIV_ID_PATTERN = /^10\.48550\/arxiv\.(.+)$/i;
-const THROTTLE_MS = 120;
+const USER_AGENT = "CitationAuditor/1.1 (mailto:keshav@reva.edu.in; system: Antigravity)";
+const THROTTLE_MS = 150;
 
 type VerifyPayload = { dois: string[]; sessionId?: string; sessionName?: string };
 
@@ -92,15 +93,26 @@ async function fetchCrossref(doi: string) {
   try {
     const response = await fetch(`${CROSSREF_BASE}${encodeURIComponent(doi)}`, {
       headers: {
-        "User-Agent": "CitationAuditor/1.0 (mailto:keshav@reva.edu.in)",
+        "User-Agent": USER_AGENT,
         Accept: "application/json",
       },
       cache: "no-store",
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(10000)
     });
 
   if (response.status === 404) {
-    return { status: 404 as const, metadata: null };
+    // Fallback: Try searching for the DOI as a bibliographic query if direct lookup fails
+    console.log(`Crossref 404 for DOI: ${doi}. Falling back to search...`);
+    const searchResult = await fetchCrossrefByTitle(doi);
+    if (searchResult.status === 200 && searchResult.metadata) {
+      const resultDoi = searchResult.metadata.DOI?.toLowerCase();
+      const targetDoi = doi.toLowerCase();
+      // Only accept search result if it's the actual DOI we asked for
+      if (resultDoi === targetDoi) {
+        return searchResult;
+      }
+    }
+    return { status: 404, metadata: null };
   }
 
   if (!response.ok) {
@@ -119,11 +131,11 @@ async function fetchCrossrefByTitle(title: string) {
   try {
     const response = await fetch(`${CROSSREF_BASE}?query.bibliographic=${encodedQuery}&rows=1`, {
       headers: {
-        "User-Agent": "CitationAuditor/1.0 (mailto:keshav@reva.edu.in)",
+        "User-Agent": USER_AGENT,
         Accept: "application/json",
       },
       cache: "no-store",
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(10000)
     });
 
   if (!response.ok) {
@@ -146,9 +158,10 @@ async function fetchCrossrefByTitle(title: string) {
 async function fetchArxivByTitle(title: string) {
   const encodedQuery = encodeURIComponent(`ti:"${title}"`);
   try {
-    const response = await fetch(`http://export.arxiv.org/api/query?search_query=${encodedQuery}&max_results=1`, {
+    const response = await fetch(`https://export.arxiv.org/api/query?search_query=${encodedQuery}&max_results=1`, {
+      headers: { "User-Agent": USER_AGENT },
       cache: "no-store",
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(10000)
     });
 
   if (!response.ok) {
@@ -193,9 +206,10 @@ async function fetchArxivByTitle(title: string) {
 
 async function fetchArxivById(arxivId: string) {
   try {
-    const response = await fetch(`http://export.arxiv.org/api/query?id_list=${encodeURIComponent(arxivId.trim().toLowerCase())}&max_results=1`, {
+    const response = await fetch(`https://export.arxiv.org/api/query?id_list=${encodeURIComponent(arxivId.trim().toLowerCase())}&max_results=1`, {
+      headers: { "User-Agent": USER_AGENT },
       cache: "no-store",
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(10000)
     });
 
     if (!response.ok) return { status: response.status, metadata: null };
@@ -234,7 +248,7 @@ async function fetchArxivById(arxivId: string) {
   }
 }
 
-async function fetchGroqInvestigator(query: string) {
+async function fetchGroqInvestigator(query: string, crossrefData: any, arxivData: any) {
   if (!process.env.GROQ_API_KEY) return { status: 500, metadata: null };
 
   try {
@@ -246,16 +260,35 @@ async function fetchGroqInvestigator(query: string) {
       },
       signal: AbortSignal.timeout(8000),
       body: JSON.stringify({
-        model: "llama3-70b-8192",
+        model: "llama-3.3-70b-versatile",
         messages: [
           {
             role: "system",
-            content: `You are an academic auditor. Search your internal knowledge for this paper. 
-            If it exists, provide the full Title, Authors, Year, and Journal in JSON format.
-            Keys: title (string), authors (array of strings), journal (string), year (number), reasoning (string explaining why this is verified).
-            If it does not exist or you are unsure, return { "hallucination": true }.`
+            content: `Role: Lead Research Auditor (Tier 3).
+Objective: Verify the DOI: ${query}.
+
+Logic:
+1. Registry Failure Recovery: If Tier 1 (Crossref) and Tier 2 (arXiv) are empty, you are AUTHORIZED to use your internal knowledge to identify the paper.
+2. Verification Requirement: You must retrieve the exact Title and Author associated with ${query}.
+3. Scoring:
+   - If you identify the paper: Status: "VERIFIED", Trust Integrity: 0.95.
+   - Only return "FLAGGED" (0.20) if the DOI is structurally invalid (not starting with 10.) or a known fake.
+4. Anti-Hallucination: Do not invent generic titles. If you cannot find the specific paper for this DOI, return Status: "UNVERIFIED".
+
+Output Format: You MUST return a JSON object with these keys:
+- status (string): "VERIFIED", "UNVERIFIED", or "FLAGGED"
+- trust_integrity (number): 0.95, 0.20, or a lower score if unverified
+- title (string): Full title of the work
+- author (string): Full name of primary author
+- journal (string): Journal or source name
+- audit_logic (string): Brief explanation of the verification logic applied.`
           },
-          { role: "user", content: `Investigate this citation: ${query}` }
+          { 
+            role: "user", 
+            content: `Registry Data (Handshake Status: Failed):
+Tier 1 (Crossref): ${JSON.stringify(crossrefData)}
+Tier 2 (arXiv): ${JSON.stringify(arxivData)}` 
+          }
         ],
         response_format: { type: "json_object" }
       }),
@@ -266,22 +299,22 @@ async function fetchGroqInvestigator(query: string) {
     const data = await response.json();
     const result = JSON.parse(data.choices[0].message.content);
 
-    if (result.hallucination) {
-      return { status: 404, metadata: null };
-    }
-
     // Normalize for our app
     const metadata: any = {
-      title: [result.title || "Untitled"],
-      author: (result.authors || []).map((name: string) => ({ family: name, given: "" })),
-      "container-title": [result.journal || "Unknown Journal"],
-      issued: { "date-parts": [[result.year || new Date().getFullYear()]] },
-      _integrity_detail: result.reasoning || "Verified via Groq Investigator (Llama 3)",
-      trust_score: 0.75
+      title: [result.title || "Untitled Work"],
+      author: [{ family: result.author || "Unknown", given: "" }],
+      "container-title": [result.journal || "Unknown Source"],
+      _integrity_detail: result.audit_logic || "Audited via Groq",
+      trust_score: result.trust_integrity || 0.2
     };
 
-    return { status: 200 as const, metadata };
+    return { 
+      status: 200 as const, 
+      metadata, 
+      finalStatus: (result.status as CitationStatus) || "FLAGGED" 
+    };
   } catch (e) {
+    console.error("Groq Investigator Error:", e);
     return { status: 500, metadata: null };
   }
 }
@@ -351,54 +384,45 @@ export async function POST(req: NextRequest) {
         }
 
         if (status === "VERIFIED") {
+          // Tier 1: Crossref
           const crossref = isTitle ? await fetchCrossrefByTitle(doi) : await fetchCrossref(doi);
-          if (crossref.status === 200 && crossref.metadata && hasValidScholarlyTitle(crossref.metadata)) {
-            status = "VERIFIED";
-            metadata = crossref.metadata;
-            metadata = { ...(metadata || {}), _integrity_detail: isTitle ? "Verified via Title Search" : "Verified via Crossref Registry" };
-            if (isTitle && metadata.DOI) {
-               doi = metadata.DOI.toLowerCase();
+          const crossrefData = (crossref.status === 200 && crossref.metadata && hasValidScholarlyTitle(crossref.metadata)) 
+            ? crossref.metadata 
+            : null;
+
+          // Tier 2: arXiv
+          let arxivData = null;
+          const arxivIdMatch = doi.match(ARXIV_ID_PATTERN);
+          if (arxivIdMatch) {
+            const arxivById = await fetchArxivById(arxivIdMatch[1]);
+            if (arxivById.status === 200) arxivData = arxivById.metadata;
+          }
+          
+          if (!arxivData) {
+            const arxiv = await fetchArxivByTitle(isTitle ? doi : (crossrefData?.title?.[0] || doi));
+            if (arxiv.status === 200) arxivData = arxiv.metadata;
+          }
+
+          // Tier 3: Groq Verification Agent
+          const investigator = await fetchGroqInvestigator(doi, crossrefData, arxivData);
+          
+          if (investigator.status === 200 && investigator.metadata) {
+            metadata = investigator.metadata;
+            status = (investigator as any).finalStatus || "VERIFIED";
+            
+            // If Tier 3 found a DOI in its logic, we can update it (optional, but keep consistent with previous logic if title search)
+            if (isTitle && crossrefData?.DOI) {
+              doi = crossrefData.DOI.toLowerCase();
             }
           } else {
-            // Check if this is an ArXiv DOI (10.48550/arxiv.XXXX)
-            const arxivIdMatch = doi.match(ARXIV_ID_PATTERN);
-            
-            // Tier 2a: ArXiv by ID (if DOI is an arxiv prefix)
-            if (arxivIdMatch) {
-              const arxivById = await fetchArxivById(arxivIdMatch[1]);
-              if (arxivById.status === 200) {
-                status = "VERIFIED";
-                metadata = arxivById.metadata;
-              }
-            }
-            
-            // Tier 2b: ArXiv by title search
-            if (status === "VERIFIED" && !metadata) {
-              const arxiv = await fetchArxivByTitle(doi); 
-              if (arxiv.status === 200) {
-                status = "VERIFIED";
-                metadata = { ...(arxiv.metadata || {}), _integrity_detail: "Verified via arXiv Preprint" };
-              }
-            }
-            
-            // Tier 3: Groq Investigator
-            if (status === "VERIFIED" && !metadata) {
-              const investigator = await fetchGroqInvestigator(doi);
-              if (investigator.status === 200) {
-                status = "VERIFIED";
-                metadata = investigator.metadata;
-              }
-            }
-            
-            // Final: FLAGGED if nothing found
-            if (!metadata) {
-              status = "FLAGGED";
-              metadata = { 
-                _integrity_detail: "Investigation Complete: This citation could not be verified across any major registry or deep AI search. It is confirmed as a likely hallucination.",
-                trust_score: 0.2
-              };
-            }
+            // Fallback if investigator fails
+            status = "FLAGGED";
+            metadata = { 
+              _integrity_detail: "Verification system error. Unable to perform Tier 3 audit.",
+              trust_score: 0.1
+            };
           }
+
           await sleep(THROTTLE_MS);
         }
 

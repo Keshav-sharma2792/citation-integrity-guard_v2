@@ -92,8 +92,9 @@ export default function DashboardShell({
     return Math.round((sum / scored.length) * 100);
   }, [citations]);
 
-  const verifiedCount = citations.filter(c => c.status === "VERIFIED").length;
+  const verifiedCount = citations.filter(c => c.status === "VERIFIED" || c.status === "PATTERN_MATCH").length;
   const flaggedCount = citations.filter(c => c.status === "FLAGGED").length;
+  const warningCount = citations.filter(c => c.status === "UNVERIFIED" || c.status === "PARTIAL_MATCH").length;
 
   const verifyDois = async () => {
     if (parsedDois.length === 0) return;
@@ -158,13 +159,13 @@ export default function DashboardShell({
 
   const generateAutoReport = async (finalCitations: CitationRecord[]) => {
     setChatLoading(true);
-    const verified = finalCitations.filter(c => c.status === "VERIFIED").length;
+    const verified = finalCitations.filter(c => c.status === "VERIFIED" || c.status === "PATTERN_MATCH").length;
     const flagged = finalCitations.filter(c => c.status === "FLAGGED").length;
+    const warning = finalCitations.filter(c => c.status === "UNVERIFIED" || c.status === "PARTIAL_MATCH").length;
     const scored = finalCitations.filter(c => c.metadata?.trust_score !== undefined);
     const avg = scored.length > 0 
       ? Math.round((scored.reduce((s, c) => s + (c.metadata?.trust_score || 0), 0) / scored.length) * 100)
       : 0;
-    const flaggedDois = finalCitations.filter(c => c.status === "FLAGGED").map(c => c.doi).join(", ");
     
     try {
       const res = await fetch("/api/chat", {
@@ -172,7 +173,7 @@ export default function DashboardShell({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           citations: finalCitations,
-          question: `Generate a SHORT integrity report (EXACTLY 3 bullet points):\n• Global Trust Score: ${avg}%\n• Summary: ${verified} Verified / ${flagged} Flagged citations.\n• Action: [One-sentence recommendation].\nKeep it strictly to 3 bullets and under 4 lines total. No other text.`,
+          question: `Generate a SHORT integrity report (EXACTLY 3 bullet points):\n• Global Trust Score: ${avg}%\n• Summary: ${verified} Verified / ${flagged} Flagged / ${warning} Warning citations.\n• Action: [One-sentence recommendation based on audit results].\nKeep it strictly to 3 bullets and under 4 lines total. No other text.`,
           chatHistory: [],
         }),
       });
@@ -558,7 +559,7 @@ export default function DashboardShell({
                         "text-[9px] font-bold uppercase tracking-wider",
                         globalTrustScore > 80 ? "text-emerald-400 glow-sm-emerald" : globalTrustScore < 40 ? "text-rose-400 glow-sm-rose" : "text-amber-400"
                       )}>
-                        Global Trust: {globalTrustScore}% • {verifiedCount}V / {flaggedCount}F
+                        Global Trust: {globalTrustScore}% • {verifiedCount}V / {flaggedCount}F / {warningCount}W
                       </p>
                     )}
                   </div>
